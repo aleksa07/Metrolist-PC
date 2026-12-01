@@ -137,7 +137,11 @@ fun runSmokeTest(queryArg: String?): Unit = runBlocking {
     engine.seekTo(60_000)
     Thread.sleep(2500)
     println("position after seek to 60 s (+2.5 s): ${engine.positionMs} ms")
-    val seekOk = engine.positionMs > 60_000
+    val seekForwardOk = engine.positionMs > 60_000
+    engine.seekTo(0)
+    Thread.sleep(2500)
+    println("position after seek to 0 s (+2.5 s): ${engine.positionMs} ms")
+    val seekOk = seekForwardOk && engine.positionMs in 500..6000
     // Crossfaded hand-over into a local file with the equaliser on: the path downloaded songs take.
     val local = java.io.File.createTempFile("metrolist-smoke", ".audio")
     java.net.URI(url).toURL().openStream().use { input -> local.outputStream().use { input.copyTo(it) } }

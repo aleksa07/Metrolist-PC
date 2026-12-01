@@ -139,7 +139,8 @@ class AudioEngine(private val listener: Listener) {
             setOption("reconnect", "1")
             setOption("reconnect_streamed", "1")
             setOption("reconnect_delay_max", "5")
-            setOption("rw_timeout", "20000000")
+            // A stalled read reconnects (via the options above) after this long instead of sitting silent.
+            setOption("rw_timeout", "8000000")
             start()
         }
 
@@ -172,6 +173,8 @@ class AudioEngine(private val listener: Listener) {
             var bytes = ByteArray(0)
             var mix = ShortArray(0)
             var lastTs = 0L
+            var seekTarget = -1L
+            var seekRestarted = false
             while (gen == generation) {
                 val seek = seekToMs
                 if (seek >= 0) {
@@ -182,6 +185,8 @@ class AudioEngine(private val listener: Listener) {
                     grabber!!.setTimestamp(seek * 1000L, false)
                     positionMs = seek
                     lastTs = seek
+                    seekTarget = seek
+                    seekRestarted = false
                     tail?.close()
                     tail = null
                     tempo?.close()
@@ -192,6 +197,7 @@ class AudioEngine(private val listener: Listener) {
                 if (cf > 0 && tail == null && durationMs > cf * 2 && lastTs >= durationMs - cf) {
                     val next = synchronized(lock) { prepared.also { prepared = null; preparingKey = null } }
                     if (next != null) {
+                        seekTarget = -1
                         tail = Tail(grabber!!, normalizationGain, ((durationMs - lastTs) * SAMPLE_RATE / 1000 * CHANNELS).toInt().coerceAtLeast(1))
                         grabber = next.grabber
                         entry = next.entry
@@ -212,9 +218,12 @@ class AudioEngine(private val listener: Listener) {
                 }
                 val frame = grabber!!.grabSamples()
                 if (frame == null) {
+                    // FFmpeg reports network failures as end of stream; stopping well short of the duration is one.
+                    if (durationMs > 0 && lastTs < durationMs - 5000) throw java.io.IOException("stream cut off at $lastTs of $durationMs ms")
                     tail?.close()
                     tail = null
                     // End of stream: continue into the prepared source on the same audio line, or finish.
+                    seekTarget = -1
                     val next = synchronized(lock) { prepared.also { prepared = null; preparingKey = null } } ?: break
                     close(grabber)
                     grabber = next.grabber
@@ -227,6 +236,17 @@ class AudioEngine(private val listener: Listener) {
                     continue
                 }
                 val samples = frame.samples?.firstOrNull() as? ShortBuffer ?: continue
+                if (seekTarget >= 0) {
+                    val ts = frame.timestamp / 1000
+                    // Sparse container indexes can land a seek far past the target (0 s -> 20 s): decode from the start instead.
+                    if (ts > seekTarget + 1000 && !seekRestarted) {
+                        seekRestarted = true
+                        grabber.restart()
+                        continue
+                    }
+                    if (ts + 20 < seekTarget) continue
+                    seekTarget = -1
+                }
                 isBuffering = false
                 if (frame.timestamp > 0) lastTs = frame.timestamp / 1000
                 val n = samples.remaining()

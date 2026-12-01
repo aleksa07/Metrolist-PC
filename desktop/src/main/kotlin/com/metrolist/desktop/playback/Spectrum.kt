@@ -17,9 +17,12 @@ class Spectrum(private val size: Int = 2048, val bandCount: Int = 48) {
 
     // Band edges from 40 Hz to 16 kHz on a log scale, as FFT bin indices.
     private val edges =
-        IntArray(bandCount + 1) { i ->
-            val hz = 40.0 * (16_000.0 / 40.0).pow(i.toDouble() / bandCount)
-            (hz * size / AudioEngine.SAMPLE_RATE).toInt().coerceIn(1, size / 2)
+        IntArray(bandCount + 1).also { e ->
+            for (i in e.indices) {
+                val hz = 40.0 * (16_000.0 / 40.0).pow(i.toDouble() / bandCount)
+                // Low bands are narrower than one bin; give each its own so neighbours don't show the same value.
+                e[i] = maxOf((hz * size / AudioEngine.SAMPLE_RATE).toInt(), if (i > 0) e[i - 1] + 1 else 1).coerceAtMost(size / 2)
+            }
         }
 
     /** Analyses [samples]; when [active] is false the bars just fall back to zero. */
@@ -42,7 +45,7 @@ class Spectrum(private val size: Int = 2048, val bandCount: Int = 48) {
             val db = 20 * log10(peak / (size / 4f) + 1e-9f)
             // Typical music bands sit 25–45 dB below full scale; map -62..-12 dB onto the bar height.
             val v = ((db + 62f) / 50f).coerceIn(0f, 1f)
-            bands[b] = if (v > bands[b]) v else bands[b] * 0.85f + v * 0.15f
+            bands[b] = if (v > bands[b]) v else bands[b] * 0.6f + v * 0.4f
         }
     }
 
@@ -93,6 +96,7 @@ class Spectrum(private val size: Int = 2048, val bandCount: Int = 48) {
             val hzHigh = 40.0 * (16_000.0 / 40.0).pow((loudest + 1.0) / s.bandCount)
             check(1000.0 in hzLow * 0.9..hzHigh * 1.1) { "spectrum peak at $hzLow–$hzHigh Hz, expected 1 kHz" }
             check(s.bands[s.bandCount - 1] < 0.2f) { "high band should be quiet" }
+            check((1 until s.edges.size).all { s.edges[it] > s.edges[it - 1] }) { "every band needs its own FFT bins" }
         }
     }
 }
